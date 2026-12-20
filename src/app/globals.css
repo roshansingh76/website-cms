@@ -1,0 +1,39 @@
+/* REDESIGN: removed the render-blocking Google Fonts @import.
+   Inter now comes from next/font in app/layout.tsx (see --font-inter). */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    @apply bg-[#f6f7f9] font-sans text-slate-800 antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3 {
+    @apply tracking-tight text-slate-900;
+  }
+  ::selection {
+    @apply bg-indigo-200 text-indigo-900;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 8px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: #94a3b8;
+  }
+  input[type='range'] {
+    accent-color: #4f46e5;
+  }
+}

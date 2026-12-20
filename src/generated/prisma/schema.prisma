@@ -1,0 +1,779 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  CLIENT
+  SUB_USER
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum WebsiteStatus {
+  DRAFT
+  LIVE
+  MAINTENANCE
+  ARCHIVED
+}
+
+enum PageStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum PostStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+}
+
+enum ScheduledPublishStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+}
+
+enum RedirectType {
+  PERMANENT
+  TEMPORARY
+}
+
+enum MenuLocation {
+  HEADER
+  FOOTER
+}
+
+enum LinkType {
+  PAGE
+  SECTION
+  POST
+  CATEGORY
+  URL
+}
+
+enum FileType {
+  IMAGE
+  PDF
+  SVG
+  VIDEO
+  OTHER
+}
+
+enum SiteAccessPreset {
+  EDITOR
+  PUBLISHER
+  CUSTOM
+}
+
+enum ModulePermission {
+  NONE
+  VIEW
+  EDIT
+}
+
+// ─── Platform-level ────────────────────────────────────────────────────────────
+
+model Plan {
+  id              Int      @id @default(autoincrement())
+  name            String
+  price           Int      @default(0)
+  maxWebsites     Int
+  maxPagesPerSite Int
+  maxStorageMb    Int
+  maxSubUsers     Int
+  features        Json
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  createdBy       Int?
+  tenants         Tenant[]
+}
+
+model Template {
+  id                Int       @id @default(autoincrement())
+  name              String
+  previewImage      String?
+  status            String    @default("draft")
+  defaultTheme      Json
+  supportedSections Json
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  createdBy         Int?
+  websites          Website[]
+}
+
+model SectionType {
+  id            Int      @id @default(autoincrement())
+  key           String   @unique
+  name          String
+  contentSchema Json
+  variants      Json
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// ─── Accounts and Access ───────────────────────────────────────────────────────
+
+model Tenant {
+  id          Int          @id @default(autoincrement())
+  name        String
+  planId      Int
+  plan        Plan         @relation(fields: [planId], references: [id])
+  status      TenantStatus @default(ACTIVE)
+  ownerUserId Int
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  createdBy   Int?
+  users       User[]
+  websites    Website[]
+  invitations Invitation[]
+  auditLogs   AuditLog[]
+
+  @@index([planId])
+}
+
+model User {
+  id                 Int                @id @default(autoincrement())
+  tenantId           Int?
+  tenant             Tenant?            @relation(fields: [tenantId], references: [id])
+  email              String             @unique
+  passwordHash       String
+  name               String
+  role               UserRole
+  twoFactorSecret    String?
+  twoFactorEnabled   Boolean            @default(false)
+  status             String             @default("active")
+  lastLoginAt        DateTime?
+  emailVerifiedAt    DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  createdBy          Int?
+  siteAccesses       SiteAccess[]
+  posts              Post[]
+  publishVersions    PublishVersion[]
+  scheduledPublishes ScheduledPublish[]
+  authTokens         AuthToken[]
+  pageLocks          PageLock[]
+
+  @@index([tenantId])
+}
+
+/// One-time tokens for email verification and password reset (stored hashed).
+model AuthToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // email_verify | password_reset
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, type])
+}
+
+model Invitation {
+  id          Int       @id @default(autoincrement())
+  tenantId    Int
+  tenant      Tenant    @relation(fields: [tenantId], references: [id])
+  email       String
+  websiteIds  Json
+  permissions Json
+  token       String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdBy   Int?
+
+  @@index([tenantId])
+}
+
+model SiteAccess {
+  id          Int              @id @default(autoincrement())
+  userId      Int
+  user        User             @relation(fields: [userId], references: [id])
+  websiteId   Int
+  website     Website          @relation(fields: [websiteId], references: [id])
+  permissions Json
+  canPublish  Boolean          @default(false)
+  preset      SiteAccessPreset @default(CUSTOM)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([userId, websiteId])
+  @@index([websiteId])
+}
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  /// Null for platform-level entries (plans/templates) that belong to no tenant.
+  tenantId   Int?
+  tenant     Tenant?  @relation(fields: [tenantId], references: [id])
+  userId     Int
+  action     String
+  entityType String
+  entityId   Int
+  before     Json?
+  after      Json?
+  ip         String?
+  timestamp  DateTime @default(now())
+
+  @@index([tenantId, timestamp])
+  @@index([userId])
+}
+
+// ─── Websites ─────────────────────────────────────────────────────────────────
+
+model Website {
+  id                 Int                @id @default(autoincrement())
+  tenantId           Int
+  tenant             Tenant             @relation(fields: [tenantId], references: [id])
+  name               String
+  templateId         Int?
+  template           Template?          @relation(fields: [templateId], references: [id])
+  status             WebsiteStatus      @default(DRAFT)
+  defaultLanguage    String             @default("en")
+  languages          Json               @default("[\"en\"]")
+  timezone           String             @default("UTC")
+  logoDarkId         Int?
+  logoDark           MediaAsset?        @relation("LogoDark", fields: [logoDarkId], references: [id])
+  logoLightId        Int?
+  logoLight          MediaAsset?        @relation("LogoLight", fields: [logoLightId], references: [id])
+  faviconId          Int?
+  favicon            MediaAsset?        @relation("Favicon", fields: [faviconId], references: [id])
+  /// Public URL of the external site that consumes this content (e.g. https://acme.com).
+  siteUrl            String?
+  /// Called (POST, HMAC-signed) after every publish so the external site can revalidate.
+  webhookUrl         String?
+  webhookSecret      String?
+  /// Status to restore when leaving maintenance mode.
+  previousStatus     WebsiteStatus?
+  templateFlags      Json?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  createdBy          Int?
+  siteAccesses       SiteAccess[]
+  pages              Page[]
+  pageTemplates      PageTemplate[]
+  sections           Section[]
+  savedSections      SavedSection[]
+  theme              Theme?
+  menus              Menu[]
+  mediaFolders       MediaFolder[]
+  mediaAssets        MediaAsset[]       @relation("WebsiteAssets")
+  posts              Post[]
+  categories         Category[]
+  tags               Tag[]
+  locations          Location[]
+  forms              Form[]
+  seoSettings        SeoSettings?
+  redirects          Redirect[]
+  publishVersions    PublishVersion[]
+  scheduledPublishes ScheduledPublish[]
+  previewLinks       PreviewLink[]
+  apiKeys            ApiKey[]
+  webhookDeliveries  WebhookDelivery[]
+
+  @@index([tenantId])
+  @@index([status])
+}
+
+// ─── Pages ────────────────────────────────────────────────────────────────────
+
+model Page {
+  id              Int              @id @default(autoincrement())
+  websiteId       Int
+  website         Website          @relation(fields: [websiteId], references: [id])
+  tenantId        Int
+  title           Json
+  slug            Json
+  parentPageId    Int?
+  parent          Page?            @relation("PageHierarchy", fields: [parentPageId], references: [id])
+  children        Page[]           @relation("PageHierarchy")
+  isHome          Boolean          @default(false)
+  isNotFound      Boolean          @default(false)
+  showInMenu      Boolean          @default(true)
+  pageTemplateId  Int?
+  order           Int              @default(0)
+  status          PageStatus       @default(DRAFT)
+  seoTitle        Json?
+  seoDescription  Json?
+  seoImage        String?
+  noIndex         Boolean          @default(false)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  createdBy       Int?
+  sections        Section[]
+  formSubmissions FormSubmission[]
+  lock            PageLock?
+
+  @@index([websiteId, order])
+  @@index([websiteId, status])
+  @@index([tenantId])
+  @@index([parentPageId])
+}
+
+/// Editor lock (F4.6). Expires after 15 minutes without a heartbeat.
+model PageLock {
+  id        Int      @id @default(autoincrement())
+  pageId    Int      @unique
+  page      Page     @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenantId  Int
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, expiresAt])
+}
+
+model PageTemplate {
+  id        Int      @id @default(autoincrement())
+  websiteId Int?
+  website   Website? @relation(fields: [websiteId], references: [id])
+  tenantId  Int?
+  name      String
+  sections  Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  createdBy Int?
+
+  @@index([websiteId])
+}
+
+model Section {
+  id             Int           @id @default(autoincrement())
+  pageId         Int
+  page           Page          @relation(fields: [pageId], references: [id])
+  websiteId      Int
+  website        Website       @relation(fields: [websiteId], references: [id])
+  tenantId       Int
+  sectionTypeKey String
+  variant        String        @default("default")
+  order          Int           @default(0)
+  visible        Boolean       @default(true)
+  content        Json
+  /// Set when the current template lacks this section type (F3.2): hidden, never deleted.
+  unsupported    Boolean       @default(false)
+  savedSectionId Int?
+  savedSection   SavedSection? @relation(fields: [savedSectionId], references: [id])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  createdBy      Int?
+
+  @@index([pageId, order])
+  @@index([websiteId])
+  @@index([tenantId])
+  @@index([savedSectionId])
+}
+
+model SavedSection {
+  id             Int       @id @default(autoincrement())
+  websiteId      Int
+  website        Website   @relation(fields: [websiteId], references: [id])
+  tenantId       Int
+  name           String
+  sectionTypeKey String
+  variant        String    @default("default")
+  content        Json
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdBy      Int?
+  sections       Section[]
+
+  @@index([websiteId])
+}
+
+// ─── Theme ────────────────────────────────────────────────────────────────────
+
+model Theme {
+  id             Int      @id @default(autoincrement())
+  websiteId      Int      @unique
+  website        Website  @relation(fields: [websiteId], references: [id])
+  tenantId       Int
+  primaryColor   String   @default("#3B82F6")
+  secondaryColor String   @default("#1E40AF")
+  accentColor    String   @default("#F59E0B")
+  headingFont    String   @default("Inter")
+  bodyFont       String   @default("Inter")
+  buttonStyle    String   @default("rounded")
+  /// v5.0 layout possibilities: boxed|wide|full container, header arrangement,
+  /// sticky header, footer arrangement. Per-section content.width overrides.
+  layoutWidth    String   @default("boxed")
+  headerLayout   String   @default("logo-left")
+  headerSticky   Boolean  @default(true)
+  footerLayout   String   @default("columns")
+  customCss      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  createdBy      Int?
+}
+
+// ─── Navigation ───────────────────────────────────────────────────────────────
+
+model Menu {
+  id        Int          @id @default(autoincrement())
+  websiteId Int
+  website   Website      @relation(fields: [websiteId], references: [id])
+  tenantId  Int
+  location  MenuLocation
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  createdBy Int?
+  items     MenuItem[]
+
+  @@index([websiteId, location])
+}
+
+model MenuItem {
+  id           Int        @id @default(autoincrement())
+  menuId       Int
+  menu         Menu       @relation(fields: [menuId], references: [id])
+  tenantId     Int
+  label        Json
+  linkType     LinkType
+  targetId     Int?
+  url          String?
+  openInNewTab Boolean    @default(false)
+  parentItemId Int?
+  parent       MenuItem?  @relation("MenuItemHierarchy", fields: [parentItemId], references: [id])
+  children     MenuItem[] @relation("MenuItemHierarchy")
+  order        Int        @default(0)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  createdBy    Int?
+
+  @@index([menuId, order])
+  @@index([tenantId])
+  @@index([parentItemId])
+}
+
+// ─── Media ────────────────────────────────────────────────────────────────────
+
+model MediaFolder {
+  id             Int           @id @default(autoincrement())
+  websiteId      Int
+  website        Website       @relation(fields: [websiteId], references: [id])
+  tenantId       Int
+  name           String
+  parentFolderId Int?
+  parent         MediaFolder?  @relation("FolderHierarchy", fields: [parentFolderId], references: [id])
+  children       MediaFolder[] @relation("FolderHierarchy")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  createdBy      Int?
+  assets         MediaAsset[]
+
+  @@index([websiteId])
+  @@index([parentFolderId])
+}
+
+model MediaAsset {
+  id                 Int           @id @default(autoincrement())
+  websiteId          Int
+  website            Website       @relation("WebsiteAssets", fields: [websiteId], references: [id])
+  tenantId           Int
+  folderId           Int?
+  folder             MediaFolder?  @relation(fields: [folderId], references: [id])
+  fileUrl            String
+  fileType           FileType
+  size               Int
+  width              Int?
+  height             Int?
+  altText            Json?
+  variants           Json?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  createdBy          Int?
+  logoDarkFor        Website[]     @relation("LogoDark")
+  logoLightFor       Website[]     @relation("LogoLight")
+  faviconFor         Website[]     @relation("Favicon")
+  featuredImagePosts Post[]        @relation("PostFeaturedImage")
+  seoSettingsFor     SeoSettings[]
+
+  @@index([websiteId])
+  @@index([tenantId])
+  @@index([folderId])
+}
+
+// ─── Blog ─────────────────────────────────────────────────────────────────────
+
+model Post {
+  id              Int            @id @default(autoincrement())
+  websiteId       Int
+  website         Website        @relation(fields: [websiteId], references: [id])
+  tenantId        Int
+  title           Json
+  slug            Json
+  excerpt         Json?
+  body            Json
+  featuredImageId Int?
+  featuredImage   MediaAsset?    @relation("PostFeaturedImage", fields: [featuredImageId], references: [id])
+  authorUserId    Int
+  author          User           @relation(fields: [authorUserId], references: [id])
+  status          PostStatus     @default(DRAFT)
+  publishedAt     DateTime?
+  seoTitle        Json?
+  seoDescription  Json?
+  seoImage        String?
+  scheduledAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  createdBy       Int?
+  categories      PostCategory[]
+  tags            PostTag[]
+
+  @@index([websiteId, status, publishedAt])
+  @@index([tenantId])
+  @@index([authorUserId])
+  @@index([featuredImageId])
+}
+
+model Category {
+  id        Int            @id @default(autoincrement())
+  websiteId Int
+  website   Website        @relation(fields: [websiteId], references: [id])
+  tenantId  Int
+  name      Json
+  slug      Json
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  createdBy Int?
+  posts     PostCategory[]
+
+  @@index([websiteId])
+}
+
+model Tag {
+  id        Int       @id @default(autoincrement())
+  websiteId Int
+  website   Website   @relation(fields: [websiteId], references: [id])
+  tenantId  Int
+  name      Json
+  slug      Json
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  createdBy Int?
+  posts     PostTag[]
+
+  @@index([websiteId])
+}
+
+model PostCategory {
+  postId     Int
+  post       Post     @relation(fields: [postId], references: [id])
+  categoryId Int
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  @@id([postId, categoryId])
+  @@index([categoryId])
+}
+
+model PostTag {
+  postId Int
+  post   Post @relation(fields: [postId], references: [id])
+  tagId  Int
+  tag    Tag  @relation(fields: [tagId], references: [id])
+
+  @@id([postId, tagId])
+  @@index([tagId])
+}
+
+// ─── Contact ──────────────────────────────────────────────────────────────────
+
+model Location {
+  id           Int      @id @default(autoincrement())
+  websiteId    Int
+  website      Website  @relation(fields: [websiteId], references: [id])
+  tenantId     Int
+  name         Json
+  address      Json
+  phones       Json
+  emails       Json
+  openingHours Json?
+  latitude     Float?
+  longitude    Float?
+  isPrimary    Boolean  @default(false)
+  order        Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  createdBy    Int?
+
+  @@index([websiteId, order])
+}
+
+// ─── Forms ────────────────────────────────────────────────────────────────────
+
+model Form {
+  id             Int              @id @default(autoincrement())
+  websiteId      Int
+  website        Website          @relation(fields: [websiteId], references: [id])
+  tenantId       Int
+  name           String
+  fields         Json
+  notifyEmails   Json
+  successMessage Json
+  captchaEnabled Boolean          @default(false)
+  redirectPageId Int?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  createdBy      Int?
+  submissions    FormSubmission[]
+
+  @@index([websiteId])
+}
+
+model FormSubmission {
+  id          Int      @id @default(autoincrement())
+  formId      Int
+  form        Form     @relation(fields: [formId], references: [id])
+  tenantId    Int
+  values      Json
+  pageId      Int?
+  page        Page?    @relation(fields: [pageId], references: [id])
+  language    String   @default("en")
+  submittedAt DateTime @default(now())
+  isRead      Boolean  @default(false)
+  spamScore   Float    @default(0)
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  @@index([formId, submittedAt])
+  @@index([tenantId])
+  @@index([pageId])
+}
+
+// ─── SEO ──────────────────────────────────────────────────────────────────────
+
+model SeoSettings {
+  id                  Int         @id @default(autoincrement())
+  websiteId           Int         @unique
+  website             Website     @relation(fields: [websiteId], references: [id])
+  tenantId            Int
+  siteTitle           Json
+  defaultDescription  Json
+  defaultShareImageId Int?
+  defaultShareImage   MediaAsset? @relation(fields: [defaultShareImageId], references: [id])
+  analyticsId         String?
+  searchConsoleCode   String?
+  robotsRules         String?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+  createdBy           Int?
+
+  @@index([tenantId])
+}
+
+model Redirect {
+  id        Int          @id @default(autoincrement())
+  websiteId Int
+  website   Website      @relation(fields: [websiteId], references: [id])
+  tenantId  Int
+  fromPath  String
+  toPath    String
+  type      RedirectType @default(PERMANENT)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  createdBy Int?
+
+  @@index([websiteId, fromPath])
+}
+
+// ─── Publishing ───────────────────────────────────────────────────────────────
+
+model PublishVersion {
+  id            Int      @id @default(autoincrement())
+  websiteId     Int
+  website       Website  @relation(fields: [websiteId], references: [id])
+  tenantId      Int
+  versionNumber Int
+  snapshot      Json
+  publishedBy   Int
+  publisher     User     @relation(fields: [publishedBy], references: [id])
+  publishedAt   DateTime @default(now())
+  note          String?
+  createdAt     DateTime @default(now())
+
+  @@index([websiteId, versionNumber])
+}
+
+model ScheduledPublish {
+  id            Int                    @id @default(autoincrement())
+  websiteId     Int
+  website       Website                @relation(fields: [websiteId], references: [id])
+  tenantId      Int
+  target        String
+  targetId      Int?
+  runAt         DateTime
+  status        ScheduledPublishStatus @default(PENDING)
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  createdBy     Int?
+  createdByUser User?                  @relation(fields: [createdBy], references: [id])
+
+  @@index([websiteId, status, runAt])
+}
+
+model PreviewLink {
+  id        Int      @id @default(autoincrement())
+  websiteId Int
+  website   Website  @relation(fields: [websiteId], references: [id])
+  tenantId  Int
+  token     String   @unique
+  expiresAt DateTime
+  createdBy Int?
+  createdAt DateTime @default(now())
+
+  @@index([websiteId, expiresAt])
+}
+
+// ─── Headless API ─────────────────────────────────────────────────────────────
+
+/// Per-website API key used by external-domain sites to read published content.
+/// Only a SHA-256 hash is stored; the raw key is shown once on creation.
+model ApiKey {
+  id             Int       @id @default(autoincrement())
+  websiteId      Int
+  website        Website   @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  tenantId       Int
+  name           String
+  keyPrefix      String
+  keyHash        String    @unique
+  /// Browser origins allowed via CORS (empty = server-to-server only).
+  allowedOrigins Json      @default("[]")
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdBy      Int?
+
+  @@index([websiteId])
+}
+
+model WebhookDelivery {
+  id         Int      @id @default(autoincrement())
+  websiteId  Int
+  website    Website  @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  tenantId   Int
+  event      String
+  url        String
+  statusCode Int?
+  error      String?
+  createdAt  DateTime @default(now())
+
+  @@index([websiteId, createdAt])
+}
